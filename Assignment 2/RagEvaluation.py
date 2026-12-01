@@ -3,8 +3,8 @@
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
-
 from dotenv import load_dotenv
 from ragas import experiment
 import requests
@@ -21,19 +21,28 @@ class RagClient:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
 
+    #Does the query
+    #set up timer for latency
+    #send a request
+    #format it
+    #check for errors
+    #check if we got anything
+    #return what we got
     def query(self, query):
+        start = time.perf_counter()
         response = requests.post(
             f"{self.base_url}/v1/chat/completions",
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"messages": [{"role": "user", "content": query}]},
             timeout=60,
         )
+        latency_ms = round((time.perf_counter() - start) * 1000, 2)
         response.raise_for_status()
         result = response.json()
         answer = result["choices"][0]["message"]["content"]
         if not isinstance(answer, str) or not answer:
             raise ValueError("The RAG endpoint returned an empty answer.")
-        return {"answer": answer, "logs": result}
+        return {"answer": answer, "logs": result, "latency_ms": latency_ms}
 
 
 rag_client = RagClient(
@@ -53,13 +62,12 @@ large_llm = llm_factory(
     os.environ["LEHMUS_LARGE_MODEL_ID"],
     client=lehmus_client,
 )
-evaluator_llm = large_llm
+evaluator_llm = small_llm
 
 #28 different categories
 #come up with questions and answers for them
 
-
-#evaluation
+#EVALUATION
 #CHOSEN METRICS
 #------------------
 #CONTEXT PRECISION - 
@@ -95,7 +103,7 @@ answer_accuracy_scorer = AnswerAccuracy(llm=evaluator_llm)
 summarization_scorer = SummaryScore(llm=evaluator_llm)
 
 
-def run_metrics(row, response):
+async def run_metrics(row, response):
     query = row["query"]
     reference = row["grading_notes"]
     answer = response["answer"]
@@ -132,7 +140,7 @@ def run_metrics(row, response):
 
         return scores
 
-    scores = asyncio.run(evaluate())
+    scores = await evaluate()
     return {
         name: {
             "value": result.value,
@@ -144,7 +152,7 @@ def run_metrics(row, response):
 
 #experiment part
 @experiment()
-def run_experiment():
+async def run_experiment():
     output_path = Path(__file__).parent / "results.jsonl"
     cached_results = {}
     if output_path.exists():
@@ -170,10 +178,11 @@ def run_experiment():
                 **row,
                 "response": response["answer"],
                 "raw_response": response["logs"],
+                "latency_ms": response["latency_ms"],
             }
 
         if "ragas_scores" not in result:
-            result["ragas_scores"] = run_metrics(row, response)
+            result["ragas_scores"] = await run_metrics(row, response)
 
         final_results.append(result)
 
@@ -183,4 +192,4 @@ def run_experiment():
 
 
 if __name__ == "__main__":
-    run_experiment()
+    asyncio.run(run_experiment())
