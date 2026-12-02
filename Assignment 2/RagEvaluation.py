@@ -15,6 +15,37 @@ from ragas.metrics.collections import AnswerAccuracy, ContextPrecision, Faithful
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
+
+def load_samples():
+    generated_testset_path = Path(__file__).parent / "data" / "generated_testset.json"
+    with generated_testset_path.open(encoding="utf-8") as testset_file:
+        generated_samples = json.load(testset_file)
+
+    if not isinstance(generated_samples, list):
+        raise ValueError(f"Expected a list in {generated_testset_path}")
+
+    normalized_samples = []
+    for index, row in enumerate(generated_samples):
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("user_input"), str)
+            or not isinstance(row.get("reference"), str)
+        ):
+            raise ValueError(
+                f"Invalid generated test set row {index} in {generated_testset_path}: "
+                "expected string 'user_input' and 'reference' fields."
+            )
+        normalized_samples.append(
+            {
+                **row,
+                "query": row["user_input"],
+                "grading_notes": row["reference"],
+            }
+        )
+
+    return [*samples, *normalized_samples]
+
+
 #Setting up API
 class RagClient:
     def __init__(self, base_url, api_key):
@@ -57,6 +88,7 @@ lehmus_client = OpenAI(
 small_llm = llm_factory(
     os.environ["LEHMUS_SMALL_MODEL_ID"],
     client=lehmus_client,
+    max_tokens=4096,
 )
 large_llm = llm_factory(
     os.environ["LEHMUS_LARGE_MODEL_ID"],
@@ -163,7 +195,7 @@ async def run_experiment():
                 cached_results[key] = result
 
     final_results = []
-    for row in samples:
+    for row in load_samples():
         key = (row["query"], row["grading_notes"])
         if key in cached_results:
             print(f"Using cached result: {row['query']}")
