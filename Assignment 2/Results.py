@@ -12,6 +12,22 @@ METRICS = (
 )
 
 
+def dataset_for(result):
+    if "question_type" in result:
+        return "Manual"
+    if "query_style" in result:
+        return "Ragas-generated"
+    return "Unclassified"
+
+
+def question_group_for(result):
+    if dataset_for(result) == "Manual":
+        return result.get("question_type", "unspecified")
+    if dataset_for(result) == "Ragas-generated":
+        return result.get("query_style", "unspecified")
+    return "unspecified"
+
+
 def load_results():
     results = []
     with RESULTS_PATH.open(encoding="utf-8") as results_file:
@@ -32,22 +48,6 @@ def load_results():
     return results
 
 
-def dataset_for(result):
-    if "question_type" in result:
-        return "Premade"
-    if "query_style" in result:
-        return "Generated"
-    return "Unclassified"
-
-
-def question_group_for(result):
-    if dataset_for(result) == "Premade":
-        return result.get("question_type", "unspecified")
-    if dataset_for(result) == "Generated":
-        return result.get("query_style", "unspecified")
-    return "unspecified"
-
-
 def metric_values(results):
     values = {metric: [] for metric in METRICS}
     for result in results:
@@ -57,69 +57,38 @@ def metric_values(results):
         for metric in METRICS:
             score = scores.get(metric)
             value = score.get("value") if isinstance(score, dict) else None
-            if isinstance(value, (int, float)) and math.isfinite(value):
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+            ):
                 values[metric].append(value)
     return values
 
 
-def short_query(result, max_length=100):
-    query = " ".join(str(result.get("query", "")).split())
-    if len(query) > max_length:
-        return query[: max_length - 3] + "..."
-    return query
-
-
-def print_analysis(title, results, show_examples=False):
+def print_analysis(title, results):
     print(f"\n{title} (n={len(results)})")
     values = metric_values(results)
-    averages = {}
     for metric, scores in values.items():
         if scores:
-            averages[metric] = sum(scores) / len(scores)
             print(
-                f"  {metric}: average={averages[metric]:.3f} "
+                f"  {metric}: average={sum(scores) / len(scores):.3f} "
                 f"({len(scores)} scored)"
             )
         else:
-            print(f"  {metric}: no scores")
-
-    if averages:
-        strongest = max(averages, key=averages.get)
-        weakest = min(averages, key=averages.get)
-        print(
-            f"  Highest metric average: {strongest} ({averages[strongest]:.3f})"
-        )
-        print(f"  Lowest metric average: {weakest} ({averages[weakest]:.3f})")
+            print(f"  {metric}: n=0/{len(results)} scored")
 
     latencies = [
         result["latency_ms"]
         for result in results
         if isinstance(result.get("latency_ms"), (int, float))
+        and not isinstance(result["latency_ms"], bool)
         and math.isfinite(result["latency_ms"])
     ]
     if latencies:
-        print(f"  Average latency: {sum(latencies) / len(latencies):.1f} ms")
-
-    if show_examples and values["answer_accuracy"]:
-        scored_results = [
-            (result["ragas_scores"]["answer_accuracy"]["value"], result)
-            for result in results
-            if isinstance(result.get("ragas_scores"), dict)
-            and isinstance(result["ragas_scores"].get("answer_accuracy"), dict)
-            and isinstance(
-                result["ragas_scores"]["answer_accuracy"].get("value"),
-                (int, float),
-            )
-        ]
-        lowest_score, lowest_result = min(scored_results, key=lambda item: item[0])
-        highest_score, highest_result = max(scored_results, key=lambda item: item[0])
         print(
-            f"  Lowest answer-accuracy example ({lowest_score:.3f}): "
-            f"{short_query(lowest_result)}"
-        )
-        print(
-            f"  Highest answer-accuracy example ({highest_score:.3f}): "
-            f"{short_query(highest_result)}"
+            f"  Latency: n={len(latencies)}, "
+            f"average={sum(latencies) / len(latencies):.1f} ms"
         )
 
 
@@ -129,14 +98,13 @@ def main():
         raise ValueError(f"No results found in {RESULTS_PATH}")
 
     print(f"Loaded {len(results)} results from {RESULTS_PATH.name}")
-    for dataset in ("Premade", "Generated", "Unclassified"):
+    for dataset in ("Manual", "Ragas-generated", "Unclassified"):
         dataset_results = [
             result for result in results if dataset_for(result) == dataset
         ]
         if not dataset_results:
             continue
-
-        print_analysis(dataset, dataset_results, show_examples=True)
+        print_analysis(dataset, dataset_results)
         groups = sorted(
             {question_group_for(result) for result in dataset_results},
             key=str.casefold,
