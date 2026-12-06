@@ -1,0 +1,57 @@
+import asyncio
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai import types
+from PIL import Image
+import tools
+from agent import ROUND_DIR, drawing_loop
+
+async def run_painter(prompt: str) -> None:
+    tools.set_canvas(Image.new("RGB", (200, 200), "white"))
+
+    session_service = InMemorySessionService()
+    runner = Runner(
+        agent=drawing_loop,
+        app_name="painting_agent",
+        session_service=session_service,
+    )
+    session = await session_service.create_session(
+        app_name="painting_agent",
+        user_id="artist",
+    )
+
+    message = types.Content(
+        role="user",
+        parts=[types.Part(text=prompt)],
+    )
+    async for event in runner.run_async(
+        user_id="artist",
+        session_id=session.id,
+        new_message=message,
+    ):  #prints
+        if event.content:
+            for part in event.content.parts or []:
+                if part.text:
+                    print(f"[{event.author}] {part.text}")
+                if part.function_call:
+                    print(
+                        f"[{event.author}] {part.function_call.name}: "
+                        f"{part.function_call.args}"
+                    )
+                if part.function_response:
+                    print(
+                        f"[{event.author}] {part.function_response.name} result: "
+                        f"{part.function_response.response}"
+                    )
+
+
+def main() -> None:
+    prompt = input("What would you like the painter to draw? ").strip()
+    if not prompt:
+        raise SystemExit("Please enter a subject to draw.")
+    asyncio.run(run_painter(prompt))
+    print(f"Round images saved to {ROUND_DIR}")
+
+
+if __name__ == "__main__":
+    main()

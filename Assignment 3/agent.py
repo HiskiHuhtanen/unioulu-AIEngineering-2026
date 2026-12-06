@@ -1,18 +1,20 @@
-import asyncio
-from io import BytesIO
 import os
+from io import BytesIO
 from pathlib import Path
-
 from dotenv import load_dotenv
-from google.adk.agents import LlmAgent
+from google.adk.agents import LlmAgent, LoopAgent
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.models.llm_request import LlmRequest
 from google.adk.models.lite_llm import LiteLlm
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
 from google.genai import types
-from PIL import Image, ImageDraw
+from PIL import Image
+
 import tools
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+MAX_ROUNDS = 30
+ROUND_DIR = Path(__file__).resolve().parent / "rounds"
 
 #make the model
 model = LiteLlm(
@@ -22,67 +24,76 @@ model = LiteLlm(
 )
 
 #give it "personality"
-root_agent = LlmAgent(
+painter_agent = LlmAgent(
     name="painter",
     model=model,
     instruction=(
-        "You are a painter. Draw the picture requested by the user on the "
-        "500x500 canvas. Use the drawing tools several times to make a "
-        "recognizable picture. Coordinates must be between 0 and 499. "
-        "Use colors that suit the subject. For polygons, pass coordinates as "
-        "a flat list of alternating x and y integers."
+        "You are a painter. Draw the requested subject on the 200x200 canvas. "
+        "Inspect the attached current image before drawing. Use the drawing "
+        "tools several times and keep coordinates between 0 and 199. For "
+        "polygons, pass a flat list of alternating x and y integers. In later "
+        "rounds, follow the Critic's feedback from the previous tool response."
     ),
     tools=[tools.draw_line, tools.draw_rectangle, tools.draw_ellipse, tools.draw_text, tools.draw_arc, tools.draw_polygon],
 )
 
 
-async def run_painter(prompt: str) -> None:
-    canvas = Image.new("RGB", (500, 500), "white")
-    tools.set_canvas(canvas)
+def attach_canvas(context: CallbackContext, request: LlmRequest) -> None:
+    if context.state.get("canvas_attached"):
+        return
     image = BytesIO()
-    canvas.save(image, format="PNG")
-
-    session_service = InMemorySessionService()
-    runner = Runner(
-        agent=root_agent,
-        app_name="painting_agent",
-        session_service=session_service,
+    tools.canvas.save(image, format="PNG")
+    request.contents.append(
+        types.Content(
+            role="user",
+            parts=[
+                types.Part(text="Current rendered canvas:"),
+                types.Part(
+                    inline_data=types.Blob(
+                        mime_type="image/png",
+                        data=image.getvalue(),
+                    )
+                ),
+            ],
+        )
     )
-    session = await session_service.create_session(
-        app_name="painting_agent",
-        user_id="artist",
-    )
-
-    message = types.Content(
-        role="user",
-        parts=[
-            types.Part(text=prompt),
-            types.Part(
-                inline_data=types.Blob(
-                    mime_type="image/png",
-                    data=image.getvalue(),
-                )
-            ),
-        ],
-    )
-    async for event in runner.run_async(
-        user_id="artist",
-        session_id=session.id,
-        new_message=message,
-    ):
-        if event.is_final_response() and event.content:
-            for part in event.content.parts or []:
-                if part.text:
-                    print(part.text)
+    context.state["canvas_attached"] = True
 
 
-def main() -> None:
-    prompt = input("What would you like the painter to draw? ").strip()
-    if not prompt:
-        raise SystemExit("Please enter a subject to draw.")
-    asyncio.run(run_painter(prompt))
-    print(f"Picture saved to {tools.image_file}")
+def reset_canvas_attachment(context: CallbackContext) -> None:
+    context.state["canvas_attached"] = False
 
 
-if __name__ == "__main__":
-    main()
+def save_round(context: CallbackContext) -> None:
+    reset_canvas_attachment(context)
+    round_number = context.state.get("round_count", 0) + 1
+    context.state["round_count"] = round_number
+    ROUND_DIR.mkdir(parents=True, exist_ok=True)
+    tools.canvas.save(ROUND_DIR / f"round_{round_number:03}.png")
+
+
+critic_agent = LlmAgent(
+    name="critic",
+    model=model,
+    instruction=(
+        "You are a visual critic. Inspect the attached canvas image and give "
+        "an assessment. Make exactly one tool call for this review. Call "
+        "redo_with_feedback(feedback) with specific improvements if anything "
+        "should be better, then finish your turn with a short message and do "
+        "not call another tool. Call end_iterations() only when the requested "
+        "subject is clear, the composition is coherent, and important details "
+        "are present. Make sure the image fits the given prompt and is visually pleasing "
+        "Pay attention to the background. Make sure it is not dull. "
+    ),
+    tools=[tools.redo_with_feedback, tools.end_iterations],
+    before_agent_callback=save_round,
+    before_model_callback=attach_canvas,
+)
+
+painter_agent.before_agent_callback = reset_canvas_attachment
+painter_agent.before_model_callback = attach_canvas
+drawing_loop = LoopAgent(
+    name="painter_critic_loop",
+    sub_agents=[painter_agent, critic_agent],
+    max_iterations=MAX_ROUNDS,
+)

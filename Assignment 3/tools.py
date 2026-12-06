@@ -1,5 +1,6 @@
 from PIL import Image, ImageDraw, ImageFont
 import os
+from google.adk.tools import ToolContext, exit_loop
 
 #https://pillow.readthedocs.io/en/stable/reference/ImageDraw.html
 #canvas = Image.new("RGB", (500, 500), "white")
@@ -57,3 +58,18 @@ def draw_polygon(points: list[int], color: str) -> str:
     ImageDraw.Draw(canvas).polygon(points, fill=color)
     canvas.save(image_file)
     return "Polygon drawn."
+
+
+#----------#
+# Critic
+#----------#
+
+def redo_with_feedback(feedback: str) -> str:
+    """Pass the critic's feedback to the painter's next iteration."""
+    return f"Painter, apply this feedback on the next round: {feedback}"
+
+
+def end_iterations(tool_context: ToolContext) -> str:
+    """Stop the painter-critic loop."""
+    exit_loop(tool_context)
+    return "The drawing is complete."
