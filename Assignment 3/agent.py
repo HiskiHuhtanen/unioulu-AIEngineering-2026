@@ -14,6 +14,7 @@ import tools
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 MAX_ROUNDS = 30
+MODEL_TIMEOUT_MS = 120_000
 ROUND_DIR = Path(__file__).resolve().parent / "rounds"
 
 #make the model
@@ -23,10 +24,15 @@ model = LiteLlm(
     api_key=os.environ["LEHMUS_GEMMA_API_KEY"],
 )
 
+model_request_config = types.GenerateContentConfig(
+    http_options=types.HttpOptions(timeout=MODEL_TIMEOUT_MS)
+)
+
 #give it "personality"
 painter_agent = LlmAgent(
     name="painter",
     model=model,
+    generate_content_config=model_request_config,
     instruction=(
         "You are a painter. Draw the requested subject on the 200x200 canvas. "
         "Inspect the attached current image before drawing. Use the drawing "
@@ -75,6 +81,7 @@ def save_round(context: CallbackContext) -> None:
 critic_agent = LlmAgent(
     name="critic",
     model=model,
+    generate_content_config=model_request_config,
     instruction=(
         "You are a visual critic. Inspect the attached canvas image and give "
         "an assessment. Make exactly one tool call for this review. Call "
