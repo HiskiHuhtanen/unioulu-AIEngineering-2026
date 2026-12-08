@@ -7,7 +7,6 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.lite_llm import LiteLlm
 from google.genai import types
-from PIL import Image
 
 import tools
 
